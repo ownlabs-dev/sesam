@@ -4,7 +4,7 @@ title: "OAuth server plugin"
 description: "sesam as an OAuth 2.1 authorization server: other programs, including MCP clients, get access on behalf of a person after consent."
 resource: https://github.com/ownlabs-dev/sesam/blob/main/plugins/oauthserver
 tags: [component, plugin, oauth, mcp]
-generated: { by: claude-code/claude-opus-5-5, at: 2026-12-03T12:00:00Z }
+generated: { by: claude-code/claude-opus-5-5, at: 2026-12-09T12:00:00Z }
 stale_after: 2027-02-28
 sources:
   - id: plugins-oauthserver
@@ -40,6 +40,14 @@ Merged in PR #34 (closes #30, release v2.2.0) and PR #35 (MCP part, closes
   reusing a refresh token or a code revokes the whole grant (family).
   Tokens are bound to one resource (RFC 8707); `iss` is in every
   authorization response (RFC 9207).
+- **Resources:** `Options.Resources` (fixed) and, optionally,
+  `Options.ResourceAllowed` (asked at request time, for resources an app
+  creates while running). One check (`resourceAllowed`) serves
+  authorization, consent, code and refresh exchange, `Verify`, `Protect`,
+  introspection and resource metadata, so a resource that is no longer
+  allowed gets no new tokens and its tokens stop working.
+  `ProtectOptions.ResourceFunc` names the resource per request for
+  `Protect` and `ResourceMetadata`.[^wiki-oauth-server-md]
 - **Clients:** registered by the app, Client ID Metadata Documents (on by
   default, fetched only from public addresses, no redirects, ≤ 5 KiB, 5 s),
   dynamic registration (RFC 7591, off by default).
@@ -61,7 +69,8 @@ Merged in PR #34 (closes #30, release v2.2.0) and PR #35 (MCP part, closes
 
 `TestFlow` (memory, SQLite, Postgres) drives a browser and a program over
 HTTP; `TestMCPDiscovery` follows the MCP spec's discovery chain from a bare
-401. A real MCP client has not been run against it yet; gpanel
+401. `TestDynamicResources` (memory, SQLite, Postgres) covers resources
+decided by `ResourceAllowed`, including their removal. A real MCP client has not been run against it yet; gpanel
 (ownpanel#37) is the first.[^c-db6959d]
 
 [^plugins-oauthserver]: plugins/oauthserver

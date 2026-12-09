@@ -45,6 +45,17 @@ func resourceMetadataURL(resource string) string {
 // ResourceMetadata serves the protected resource metadata (RFC 9728) of
 // o.Resource: the resource, this server as its authorization server, and
 // o.Scopes as the scopes it needs. Mount it at ResourceMetadataPath.
+//
+// With o.ResourceFunc, the resource comes from each request, and one
+// handler serves the metadata of every resource Options.ResourceAllowed
+// accepts; others answer 404. Mount it under the well-known prefix with
+// the same wildcard as Protect:
+//
+//	spaces := oauthserver.ProtectOptions{
+//		ResourceFunc: func(r *http.Request) string { return "https://app.example.com/mcp/" + r.PathValue("space") },
+//	}
+//	mux.Handle("GET /.well-known/oauth-protected-resource/mcp/{space}", oa.ResourceMetadata(spaces))
+//	mux.Handle("/mcp/{space}", oa.Protect(spaces)(mcpHandler))
 func (p *Plugin) ResourceMetadata(o ProtectOptions) http.Handler {
 	res, _ := canonicalResource(o.Resource)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -53,8 +64,23 @@ func (p *Plugin) ResourceMetadata(o ProtectOptions) http.Handler {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		res := res
+		if o.ResourceFunc != nil {
+			var ok bool
+			if res, ok = p.requestResource(o, r); !ok {
+				p.a.WriteError(w, r, sesam.ErrNotFound)
+				return
+			}
+		}
 		sesam.WriteJSON(w, http.StatusOK, p.ResourceMetadataDocument(o, res))
 	})
+}
+
+// requestResource is the canonical resource o.ResourceFunc names for r,
+// if it is served.
+func (p *Plugin) requestResource(o ProtectOptions, r *http.Request) (string, bool) {
+	c, ok := canonicalResource(o.ResourceFunc(r))
+	return c, ok && p.resourceAllowed(r.Context(), c)
 }
 
 // ResourceMetadataDocument returns the protected resource metadata of

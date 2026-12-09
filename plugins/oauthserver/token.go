@@ -131,9 +131,12 @@ func (p *Plugin) exchangeCode(ctx context.Context, c clientRow, code, verifier, 
 		return TokenResponse{}, errInvalidGrant("The code verifier does not match.")
 	}
 	if len(resource) > 0 {
-		if res, ok := p.parseResource(resource); !ok || res != row.Resource {
+		if res, ok := p.parseResource(ctx, resource); !ok || res != row.Resource {
 			return TokenResponse{}, &oauthError{http.StatusBadRequest, "invalid_target", "The resource differs from the authorized one."}
 		}
+	}
+	if !p.resourceAllowed(ctx, row.Resource) {
+		return TokenResponse{}, errInvalidGrant("The resource of this grant is no longer served here.")
 	}
 	return p.issueTokens(ctx, row.UserID, c.ID, row.FamilyID, row.Scopes, row.Resource)
 }
@@ -185,9 +188,12 @@ func (p *Plugin) refresh(ctx context.Context, c clientRow, token, scope string, 
 		scopes = want
 	}
 	if len(resource) > 0 {
-		if res, ok := p.parseResource(resource); !ok || res != row.Resource {
+		if res, ok := p.parseResource(ctx, resource); !ok || res != row.Resource {
 			return TokenResponse{}, &oauthError{http.StatusBadRequest, "invalid_target", "The resource differs from the authorized one."}
 		}
+	}
+	if !p.resourceAllowed(ctx, row.Resource) {
+		return TokenResponse{}, errInvalidGrant("The resource of this grant is no longer served here.")
 	}
 	return p.issueTokens(ctx, row.UserID, c.ID, row.FamilyID, scopes, row.Resource)
 }
@@ -268,7 +274,7 @@ func (p *Plugin) handleIntrospect(w http.ResponseWriter, r *http.Request) error 
 		return nil
 	}
 	row, err := p.tokens.Get(r.Context(), sesam.HashToken(tok))
-	if errors.Is(err, ablage.ErrNotFound) || (err == nil && (row.Used || !p.a.Now().Before(row.ExpiresAt))) {
+	if errors.Is(err, ablage.ErrNotFound) || (err == nil && (row.Used || !p.a.Now().Before(row.ExpiresAt) || !p.resourceAllowed(r.Context(), row.Resource))) {
 		sesam.WriteJSON(w, http.StatusOK, inactive)
 		return nil
 	}
@@ -300,12 +306,14 @@ type Access struct {
 func (a Access) HasScope(scope string) bool { return contains(a.Scopes, scope) }
 
 // ErrInvalidToken is returned by Verify for a token that is unknown,
-// expired, revoked, or issued for another resource.
+// expired, revoked, issued for another resource, or issued for a resource
+// that is no longer served.
 var ErrInvalidToken = &sesam.Error{Status: http.StatusUnauthorized, Code: "invalid_token", Message: "The access token is invalid or has expired."}
 
 // Verify checks an access token for resource (one of Options.Resources,
-// or "" for the app's own API). A token is only valid for the resource it
-// was issued for.
+// one Options.ResourceAllowed accepts, or "" for the app's own API). A
+// token is only valid for the resource it was issued for, and only while
+// that resource is served.
 func (p *Plugin) Verify(ctx context.Context, token, resource string) (Access, error) {
 	if token == "" || len(token) > 256 {
 		return Access{}, ErrInvalidToken
@@ -325,7 +333,7 @@ func (p *Plugin) Verify(ctx context.Context, token, resource string) (Access, er
 	if err != nil {
 		return Access{}, err
 	}
-	if row.Resource != resource {
+	if row.Resource != resource || !p.resourceAllowed(ctx, row.Resource) {
 		return Access{}, ErrInvalidToken
 	}
 	u, err := p.a.User(ctx, row.UserID)
@@ -343,6 +351,17 @@ type ProtectOptions struct {
 	// Resource the endpoint serves, as in Options.Resources; "" for the
 	// app's own API.
 	Resource string
+	// ResourceFunc, when set, replaces Resource with the resource of each
+	// request, for resources only known while running (see
+	// Options.ResourceAllowed), e.g.
+	//
+	//	func(r *http.Request) string { return "https://app.example.com/mcp/" + r.PathValue("space") }
+	//
+	// Protect and ResourceMetadata both call it, so mount them with the
+	// same path wildcard. A resource that is "", malformed or not served
+	// answers 404. The default ResourceMetadata address is derived from
+	// the resource of each request.
+	ResourceFunc func(r *http.Request) string
 	// Scopes every request needs; missing ones answer 403
 	// insufficient_scope naming all of them.
 	Scopes []string
@@ -370,12 +389,24 @@ func AccessFromContext(ctx context.Context) (Access, bool) {
 // through and stores the Access for AccessFromContext. Others get 401 (or
 // 403 for missing scopes) with a WWW-Authenticate challenge (RFC 6750).
 // Tokens in the query string are not accepted.
-func (p *Plugin) Protect(o ProtectOptions) func(http.Handler) http.Handler {
-	if o.ResourceMetadata == "" && o.Resource != "" {
-		o.ResourceMetadata = resourceMetadataURL(o.Resource)
+func (p *Plugin) Protect(base ProtectOptions) func(http.Handler) http.Handler {
+	if base.ResourceMetadata == "" && base.Resource != "" && base.ResourceFunc == nil {
+		base.ResourceMetadata = resourceMetadataURL(base.Resource)
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			o := base
+			if o.ResourceFunc != nil {
+				res, ok := p.requestResource(o, r)
+				if !ok {
+					p.a.WriteError(w, r, sesam.ErrNotFound)
+					return
+				}
+				o.Resource = res
+				if o.ResourceMetadata == "" {
+					o.ResourceMetadata = resourceMetadataURL(res)
+				}
+			}
 			token, ok := bearer(r)
 			if !ok {
 				p.challenge(w, o, http.StatusUnauthorized, "", "")

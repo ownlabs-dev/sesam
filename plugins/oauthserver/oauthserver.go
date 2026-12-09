@@ -18,6 +18,10 @@
 // request without a token gets 401 naming the resource metadata, which
 // names this server, whose metadata names the endpoints.
 //
+// Resources an app creates while running (one MCP address per workspace)
+// are decided by Options.ResourceAllowed instead of Options.Resources;
+// ProtectOptions.ResourceFunc then names the resource of each request.
+//
 // Only the authorization code flow with PKCE (S256) is offered, as OAuth
 // 2.1 asks. Access and refresh tokens are random and stored as SHA-256
 // hashes, like sessions: they can be revoked at once. Resource servers in
@@ -83,6 +87,17 @@ type Options struct {
 	// program names and only accepted there. Programs that name none get
 	// a token for the app's own API (resource "").
 	Resources []string
+	// ResourceAllowed decides about resources not in Resources, for apps
+	// that create them while running (one MCP address per workspace, say).
+	// It gets the context of the request being checked and the resource
+	// in canonical form (lowercase scheme and host, no lone trailing
+	// slash) and reports whether it is served. It is asked
+	// whenever a resource is checked: authorization, consent, code and
+	// refresh exchange, Verify, Protect, introspection and resource
+	// metadata. Once it answers false, the resource gets no new tokens and
+	// its existing tokens stop working. It must be safe for concurrent use
+	// and fast; it runs on every request to a protected resource. Optional.
+	ResourceAllowed func(ctx context.Context, resource string) bool
 
 	// Issuer identifies this server in metadata and authorization
 	// responses. Default: Config.BaseURL without a trailing slash.
@@ -301,16 +316,26 @@ func (p *Plugin) parseScopes(s string) ([]string, bool) {
 }
 
 // parseResource checks the resource parameters of a request: none, or one
-// of Options.Resources.
-func (p *Plugin) parseResource(vs []string) (string, bool) {
+// that resourceAllowed accepts.
+func (p *Plugin) parseResource(ctx context.Context, vs []string) (string, bool) {
 	switch len(vs) {
 	case 0:
 		return "", true
 	case 1:
 		c, ok := canonicalResource(vs[0])
-		return c, ok && p.resources[c]
+		return c, ok && p.resourceAllowed(ctx, c)
 	}
 	return "", false
+}
+
+// resourceAllowed reports whether the canonical resource c is served: it
+// is in Options.Resources or Options.ResourceAllowed accepts it. "" (the
+// app's own API) always is. Every check of a resource goes through here.
+func (p *Plugin) resourceAllowed(ctx context.Context, c string) bool {
+	if c == "" || p.resources[c] {
+		return true
+	}
+	return p.o.ResourceAllowed != nil && p.o.ResourceAllowed(ctx, c)
 }
 
 // canonicalResource lowercases scheme and host and drops a lone trailing

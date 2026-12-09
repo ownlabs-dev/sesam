@@ -31,6 +31,28 @@ The setup above is a complete [MCP authorization](https://modelcontextprotocol.i
 
 `ProtectOptions.Scopes` are what `Protect` requires and what the metadata lists as `scopes_supported`; `Name` and `DocumentationURL` describe the resource there. `ResourceMetadataPath` follows RFC 9728 (the resource's path after `/.well-known/oauth-protected-resource`); clients that find nothing there try `/.well-known/oauth-protected-resource` itself, so with a single resource mount it there too.
 
+### Resources created while running
+
+Apps that create MCP endpoints while running (one per workspace, say `https://app.example.com/mcp/<space>`) cannot list them in `Resources`. Set `ResourceAllowed` instead: it gets the context of the request and a resource in canonical form (lowercase scheme and host, no lone trailing slash) and says whether it is served. Give `ProtectOptions` a `ResourceFunc` that names the resource of a request, and mount `Protect` and `ResourceMetadata` with the same path wildcard:
+
+```go
+oa := oauthserver.New(oauthserver.Options{
+    …,
+    ResourceAllowed: func(ctx context.Context, resource string) bool {
+        slug, ok := strings.CutPrefix(resource, "https://app.example.com/mcp/")
+        return ok && spaces.Exists(ctx, slug) // your own lookup; safe for concurrent use, fast
+    },
+})
+spaces := oauthserver.ProtectOptions{
+    ResourceFunc: func(r *http.Request) string { return "https://app.example.com/mcp/" + r.PathValue("space") },
+    Scopes:       []string{"projects:read"},
+}
+mux.Handle("GET /.well-known/oauth-protected-resource/mcp/{space}", oa.ResourceMetadata(spaces))
+mux.Handle("/mcp/{space}", oa.Protect(spaces)(mcpHandler))
+```
+
+A resource is accepted if it is in `Resources` or `ResourceAllowed` says yes; every check uses the same rule: authorization (`invalid_target` otherwise), the consent answer, code and refresh exchange, `Verify`, `Protect`, introspection and the resource metadata. Each token stays bound to the one resource it was issued for, so a token for `/mcp/a` is refused at `/mcp/b`. When `ResourceAllowed` starts saying no (the space was deleted), the resource gets no new authorizations, codes and refreshes fail with `invalid_grant`, its tokens stop working, and `Protect` and `ResourceMetadata` answer `404`; if it comes back, existing tokens work again until they expire. The challenge of `Protect` names the metadata of the requested resource (`/.well-known/oauth-protected-resource/mcp/<space>`). `Verify(ctx, token, resource)` works the same for apps that check tokens themselves.
+
 To accept the app's own tokens as well (e.g. personal access tokens that existed before), check those first and hand the request to `Protect` only if there is none.
 
 Local MCP servers (stdio) do not use OAuth; they take credentials from the environment.
@@ -68,6 +90,7 @@ If a request cannot go back to the program (unknown program, unregistered return
 | `Scopes` | none | Scopes you offer, with a sentence for the consent page. sesam stores and checks them; what they allow is up to you. `offline_access` is always accepted. |
 | `DefaultScopes` | none | Granted when a program asks for none. |
 | `Resources` | none | Addresses tokens may be issued for (RFC 8707), e.g. your MCP endpoint. A token is valid only at the resource it names; a program that names none gets a token for `Protect` with `Resource: ""`. |
+| `ResourceAllowed` | none | Decides about resources not in `Resources`, for resources created while running; see [Resources created while running](#resources-created-while-running). |
 | `Issuer` | `BaseURL` | Identifies the server; `MetadataPath` follows from it. |
 | `AccessTokenTTL`, `RefreshTokenTTL` | 1 hour, 30 days | |
 | `CodeTTL`, `RequestTTL` | 1 minute, 10 minutes | Code lifetime; time to answer on the consent page. |
