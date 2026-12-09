@@ -85,7 +85,7 @@ func (p *Plugin) handleAuthorize(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return back("invalid_scope", "A requested scope is not offered.")
 	}
-	resource, ok := p.parseResource(q["resource"])
+	resource, ok := p.parseResource(ctx, q["resource"])
 	if !ok {
 		return back("invalid_target", "The requested resource is not served here.")
 	}
@@ -275,6 +275,10 @@ func (p *Plugin) Decide(ctx context.Context, userID, id string, accept bool) (st
 	}
 	if !accept {
 		return p.responseURL(r.RedirectURI, url.Values{"error": {"access_denied"}, "error_description": {"The person did not agree."}, "state": {r.State}}), nil
+	}
+	// The resource may have gone while the person was on the consent page.
+	if !p.resourceAllowed(ctx, r.Resource) {
+		return p.responseURL(r.RedirectURI, url.Values{"error": {"invalid_target"}, "error_description": {"The requested resource is not served here."}, "state": {r.State}}), nil
 	}
 	if err := p.remember(ctx, userID, r.ClientID, r.Scopes); err != nil {
 		return "", err

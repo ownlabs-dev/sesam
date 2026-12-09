@@ -1,5 +1,8 @@
 # Update Log
 
+## 2026-12-09
+* **Update**: [OAuth server plugin](/components/oauthserver-plugin.md) accepts resources decided at request time (`Options.ResourceAllowed`, `ProtectOptions.ResourceFunc`), for apps that create MCP endpoints while running.
+
 ## 2026-12-04
 * **Update**: [internal/argon](/components/argon.md) hashes with the cheapest parameters in test binaries (`testing.Testing()`), so tests under `-race` stay fast in sesam and in apps that use it.
 
