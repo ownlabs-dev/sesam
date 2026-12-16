@@ -50,7 +50,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
-      - uses: wemogy/get-release-version-action@ce83cb81cc4a9b120ff773b0f6c7be0d6ce0f9cf # v4.3.7
+      - uses: wemogy/get-release-version-action@d2147eae244f6853a8d1edc6ee5e4acac7e5a198 # v5.0.0
         id: version
         with:
           prefix: v
